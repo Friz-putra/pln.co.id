@@ -69,7 +69,7 @@ const MainLayout: React.FC = () => {
             SIA PPOB PLN • Firebase Firestore & Google Auth
           </div>
           <div className="font-medium text-slate-400 dark:text-slate-500">
-            Data terisolasi per pengguna
+            Data bersama tim
           </div>
         </footer>
       </div>
