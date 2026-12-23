@@ -1,0 +1,407 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isMainWorkspace(workspaceId) {
+      return workspaceId == 'main';
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidKondisi(kondisi) {
+      return kondisi is string && kondisi in ['Baik', 'Perlu Perawatan', 'Rusak Ringan', 'Rusak Berat'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidWorkspaceMeta(data) {
+      return data.keys().hasAll(['initialized', 'initializedBy', 'initializedAt', 'updatedAt'])
+        && data.keys().hasOnly(['initialized', 'initializedBy', 'initializedAt', 'updatedAt'])
+        && data.initialized is bool
+        && data.initializedBy is string && isValidId(data.initializedBy)
+        && data.initializedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAsset(data) {
+      let hasValidCatatan = !('catatan' in data) || (data.catatan is string && data.catatan.size() <= 500);
+      return data.keys().hasAll(['namaAset', 'kodeAset', 'ruangan', 'kondisi', 'tanggal', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['namaAset', 'kodeAset', 'ruangan', 'kondisi', 'tanggal', 'catatan', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.namaAset is string && data.namaAset.size() >= 1 && data.namaAset.size() <= 120
+        && data.kodeAset is string && data.kodeAset.size() >= 1 && data.kodeAset.size() <= 50 && data.kodeAset.matches('^[a-zA-Z0-9_\\-./ ]+$')
+        && data.ruangan is string && data.ruangan.size() >= 1 && data.ruangan.size() <= 100
+        && isValidKondisi(data.kondisi)
+        && isValidDateString(data.tanggal)
+        && hasValidCatatan
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashTransaction(data) {
+      return data.keys().hasAll([
+          'pembayaran_id', 'point_id', 'petugas_id', 'idempotency_key',
+          'ref_bank', 'nominal_pln', 'admin', 'status', 'waktu_bayar',
+          'nomor_pelanggan', 'nama_pelanggan', 'periode_tagihan', 'tagihan_id'
+        ])
+        && data.keys().hasOnly([
+          'pembayaran_id', 'point_id', 'petugas_id', 'idempotency_key',
+          'ref_bank', 'nominal_pln', 'admin', 'status', 'waktu_bayar',
+          'nomor_pelanggan', 'nama_pelanggan', 'periode_tagihan', 'tagihan_id'
+        ])
+        && data.pembayaran_id is string && data.pembayaran_id.size() >= 1 && data.pembayaran_id.size() <= 100
+        && data.point_id is string && data.point_id.size() >= 1 && data.point_id.size() <= 100
+        && data.petugas_id is string && data.petugas_id.size() >= 1 && data.petugas_id.size() <= 100
+        && data.idempotency_key is string && data.idempotency_key.size() >= 1 && data.idempotency_key.size() <= 128
+        && data.ref_bank is string && data.ref_bank.size() >= 1 && data.ref_bank.size() <= 100
+        && data.nominal_pln is number && data.nominal_pln >= 0
+        && data.admin is number && data.admin >= 0
+        && data.status is string && data.status in ['BARU', 'DIPROSES', 'SUKSES', 'GAGAL', 'TIMEOUT']
+        && data.waktu_bayar is string && data.waktu_bayar.size() >= 1 && data.waktu_bayar.size() <= 100
+        && data.nomor_pelanggan is string && data.nomor_pelanggan.size() >= 1 && data.nomor_pelanggan.size() <= 50
+        && data.nama_pelanggan is string && data.nama_pelanggan.size() >= 1 && data.nama_pelanggan.size() <= 120
+        && data.periode_tagihan is string && data.periode_tagihan.size() >= 1 && data.periode_tagihan.size() <= 60
+        && data.tagihan_id is string && data.tagihan_id.size() >= 1 && data.tagihan_id.size() <= 100;
+    }
+
+    function isValidTagihan(data) {
+      return data.keys().hasAll(['tagihan_id', 'pelanggan_id', 'periode', 'pokok', 'denda', 'jatuh_tempo', 'status'])
+        && data.keys().hasOnly(['tagihan_id', 'pelanggan_id', 'periode', 'pokok', 'denda', 'jatuh_tempo', 'status'])
+        && data.tagihan_id is string && data.tagihan_id.size() >= 1 && data.tagihan_id.size() <= 100
+        && data.pelanggan_id is string && data.pelanggan_id.size() >= 1 && data.pelanggan_id.size() <= 100
+        && data.periode is string && data.periode.size() >= 1 && data.periode.size() <= 60
+        && data.pokok is number && data.pokok >= 0
+        && data.denda is number && data.denda >= 0
+        && data.jatuh_tempo is string && data.jatuh_tempo.size() >= 1 && data.jatuh_tempo.size() <= 40
+        && data.status is string && data.status in ['BELUM LUNAS', 'LUNAS'];
+    }
+
+    function isValidSettlement(data) {
+      return data.keys().hasAll(['settlement_id', 'bank_id', 'ref_settlement', 'tanggal', 'status', 'pembayaran_id', 'nominal_pln'])
+        && data.keys().hasOnly(['settlement_id', 'bank_id', 'ref_settlement', 'tanggal', 'status', 'pembayaran_id', 'nominal_pln'])
+        && data.settlement_id is string && data.settlement_id.size() >= 1 && data.settlement_id.size() <= 100
+        && data.bank_id is string && data.bank_id.size() >= 1 && data.bank_id.size() <= 100
+        && data.ref_settlement is string && data.ref_settlement.size() >= 1 && data.ref_settlement.size() <= 100
+        && data.tanggal is string && data.tanggal.size() >= 1 && data.tanggal.size() <= 40
+        && data.status is string && data.status in ['DIJADWALKAN', 'DIKIRIM', 'DITERIMA']
+        && data.pembayaran_id is string && data.pembayaran_id.size() >= 1 && data.pembayaran_id.size() <= 100
+        && data.nominal_pln is number && data.nominal_pln >= 0;
+    }
+
+    function isValidMutasiBank(data) {
+      return data.keys().hasAll(['mutasi_id', 'bank_id', 'ref_transfer', 'waktu_mutasi', 'kredit', 'keterangan'])
+        && data.keys().hasOnly(['mutasi_id', 'bank_id', 'ref_transfer', 'waktu_mutasi', 'kredit', 'keterangan'])
+        && data.mutasi_id is string && data.mutasi_id.size() >= 1 && data.mutasi_id.size() <= 100
+        && data.bank_id is string && data.bank_id.size() >= 1 && data.bank_id.size() <= 100
+        && data.ref_transfer is string && data.ref_transfer.size() >= 1 && data.ref_transfer.size() <= 100
+        && data.waktu_mutasi is string && data.waktu_mutasi.size() >= 1 && data.waktu_mutasi.size() <= 100
+        && data.kredit is number && data.kredit >= 0
+        && data.keterangan is string && data.keterangan.size() <= 300;
+    }
+
+    function isValidRekonsiliasi(data) {
+      let hasValidMutasi = !('mutasi_id' in data) || data.mutasi_id == null || (data.mutasi_id is string && data.mutasi_id.size() <= 100);
+      let hasValidKasus = !('kasus_id' in data) || data.kasus_id == null || (data.kasus_id is string && data.kasus_id.size() <= 100);
+      return data.keys().hasAll(['hasil_id', 'rekonsiliasi_id', 'settlement_id', 'status_hasil', 'ekspektasi', 'aktual', 'selisih', 'tindakan'])
+        && data.keys().hasOnly(['hasil_id', 'rekonsiliasi_id', 'settlement_id', 'mutasi_id', 'status_hasil', 'ekspektasi', 'aktual', 'selisih', 'kasus_id', 'tindakan'])
+        && data.hasil_id is string && data.hasil_id.size() >= 1 && data.hasil_id.size() <= 100
+        && data.rekonsiliasi_id is string && data.rekonsiliasi_id.size() >= 1 && data.rekonsiliasi_id.size() <= 100
+        && data.settlement_id is string && data.settlement_id.size() >= 1 && data.settlement_id.size() <= 100
+        && hasValidMutasi
+        && hasValidKasus
+        && data.status_hasil is string && data.status_hasil in ['COCOK', 'SELISIH', 'TERTUNDA']
+        && data.ekspektasi is number
+        && data.aktual is number
+        && data.selisih is number
+        && data.tindakan is string && data.tindakan.size() <= 200;
+    }
+
+    function isValidKasusSelisih(data) {
+      let hasValidPenyetujuId = data.penyetuju_id == null || (data.penyetuju_id is string && data.penyetuju_id.size() <= 100);
+      let hasValidPenyetujuNama = data.penyetuju_nama == null || (data.penyetuju_nama is string && data.penyetuju_nama.size() <= 120);
+      let hasValidRiwayat = data.riwayat is list && data.riwayat.size() <= 100 && (data.riwayat.size() == 0 || data.riwayat[0] is map);
+      return data.keys().hasAll([
+          'kasus_id', 'hasil_id', 'settlement_id', 'mutasi_id', 'ekspektasi',
+          'aktual', 'kekurangan', 'pembuat_id', 'pembuat_nama', 'penyetuju_id',
+          'penyetuju_nama', 'penyebab', 'bukti_uri', 'usulan', 'status', 'riwayat'
+        ])
+        && data.keys().hasOnly([
+          'kasus_id', 'hasil_id', 'settlement_id', 'mutasi_id', 'ekspektasi',
+          'aktual', 'kekurangan', 'pembuat_id', 'pembuat_nama', 'penyetuju_id',
+          'penyetuju_nama', 'penyebab', 'bukti_uri', 'usulan', 'status', 'riwayat'
+        ])
+        && data.kasus_id is string && data.kasus_id.size() >= 1 && data.kasus_id.size() <= 100
+        && data.hasil_id is string && data.hasil_id.size() >= 1 && data.hasil_id.size() <= 100
+        && data.settlement_id is string && data.settlement_id.size() >= 1 && data.settlement_id.size() <= 100
+        && data.mutasi_id is string && data.mutasi_id.size() >= 1 && data.mutasi_id.size() <= 100
+        && data.ekspektasi is number
+        && data.aktual is number
+        && data.kekurangan is number
+        && data.pembuat_id is string && data.pembuat_id.size() <= 100
+        && data.pembuat_nama is string && data.pembuat_nama.size() <= 120
+        && hasValidPenyetujuId
+        && hasValidPenyetujuNama
+        && data.penyebab is string && data.penyebab.size() <= 500
+        && data.bukti_uri is string && data.bukti_uri.size() <= 500
+        && data.usulan is string && data.usulan.size() <= 500
+        && data.status is string && data.status in ['TERBUKA', 'DIAJUKAN', 'DISETUJUI', 'DIKEMBALIKAN', 'SELESAI']
+        && hasValidRiwayat;
+    }
+
+    function isValidJurnal(data) {
+      let hasValidDetail = data.detail is list && data.detail.size() <= 50 && (data.detail.size() == 0 || data.detail[0] is map);
+      return data.keys().hasAll([
+          'jurnal_id', 'hasil_id', 'settlement_id', 'unit_id', 'pembuat_id',
+          'tanggal', 'status', 'total_debit', 'total_kredit', 'keterangan', 'detail'
+        ])
+        && data.keys().hasOnly([
+          'jurnal_id', 'hasil_id', 'settlement_id', 'unit_id', 'pembuat_id',
+          'tanggal', 'status', 'total_debit', 'total_kredit', 'keterangan', 'detail'
+        ])
+        && data.jurnal_id is string && data.jurnal_id.size() >= 1 && data.jurnal_id.size() <= 100
+        && data.hasil_id is string && data.hasil_id.size() >= 1 && data.hasil_id.size() <= 100
+        && data.settlement_id is string && data.settlement_id.size() >= 1 && data.settlement_id.size() <= 100
+        && data.unit_id is string && data.unit_id.size() <= 100
+        && data.pembuat_id is string && data.pembuat_id.size() <= 100
+        && data.tanggal is string && data.tanggal.size() <= 40
+        && data.status is string && data.status in ['DRAF', 'POSTED']
+        && data.total_debit is number && data.total_debit >= 0
+        && data.total_kredit is number && data.total_kredit >= 0
+        && data.keterangan is string && data.keterangan.size() <= 500
+        && hasValidDetail;
+    }
+
+    function isValidAuditLog(data) {
+      let hasValidPenggunaId = !('pengguna_id' in data) || data.pengguna_id == null || (data.pengguna_id is string && data.pengguna_id.size() <= 120);
+      let hasValidSebelum = !('sebelum' in data) || data.sebelum == null || data.sebelum is map;
+      let hasValidSesudah = !('sesudah' in data) || data.sesudah == null || data.sesudah is map;
+      return data.keys().hasAll(['log_id', 'aktor_sistem', 'entitas', 'entitas_id', 'aksi', 'correlation_id', 'waktu'])
+        && data.keys().hasOnly(['log_id', 'pengguna_id', 'aktor_sistem', 'entitas', 'entitas_id', 'aksi', 'correlation_id', 'sebelum', 'sesudah', 'waktu'])
+        && data.log_id is string && data.log_id.size() >= 1 && data.log_id.size() <= 120
+        && hasValidPenggunaId
+        && data.aktor_sistem is string && data.aktor_sistem.size() <= 200
+        && data.entitas is string && data.entitas.size() <= 80
+        && data.entitas_id is string && data.entitas_id.size() <= 200
+        && data.aksi is string && data.aksi.size() <= 150
+        && data.correlation_id is string && data.correlation_id.size() <= 150
+        && hasValidSebelum
+        && hasValidSesudah
+        && data.waktu is string && data.waktu.size() <= 100;
+    }
+
+    function isValidStaffUser(data) {
+      let hasValidTel = !('telepon' in data) || (data.telepon is string && data.telepon.size() <= 40);
+      let hasValidLastLogin = !('last_login' in data) || (data.last_login is string && data.last_login.size() <= 80);
+      let hasValidCustomPerm = !('custom_permissions' in data) || data.custom_permissions is map;
+      return data.keys().hasAll(['user_id', 'username', 'nama_lengkap', 'email', 'role', 'unit_pln', 'status', 'created_at'])
+        && data.keys().hasOnly(['user_id', 'username', 'nama_lengkap', 'email', 'telepon', 'role', 'unit_pln', 'status', 'last_login', 'created_at', 'custom_permissions'])
+        && data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 100
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 60
+        && data.nama_lengkap is string && data.nama_lengkap.size() >= 1 && data.nama_lengkap.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && hasValidTel
+        && data.role is string && data.role in ['PELANGGAN', 'PETUGAS_PPOB', 'KEUANGAN_DISTRIBUSI', 'SUPERVISOR', 'AKUNTANSI_UPJ', 'ADMIN']
+        && data.unit_pln is string && data.unit_pln.size() >= 1 && data.unit_pln.size() <= 120
+        && data.status is string && data.status in ['AKTIF', 'NONAKTIF']
+        && hasValidLastLogin
+        && data.created_at is string && data.created_at.size() <= 40
+        && hasValidCustomPerm;
+    }
+
+    function isValidRolePermissionsConfig(data) {
+      return data.keys().hasAll(['permissions', 'updatedAt'])
+        && data.keys().hasOnly(['permissions', 'updatedAt'])
+        && data.permissions is map
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Shared Team Workspace: /workspace/main ---
+    match /workspace/{workspaceId} {
+      allow get: if isSignedIn() && isMainWorkspace(workspaceId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isMainWorkspace(workspaceId)
+        && isValidWorkspaceMeta(incoming())
+        && incoming().initializedBy == request.auth.uid
+        && incoming().initializedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isMainWorkspace(workspaceId)
+        && isValidWorkspaceMeta(incoming())
+        && incoming().initializedBy == existing().initializedBy
+        && incoming().initializedAt == existing().initializedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['initialized', 'updatedAt']);
+      allow delete: if false;
+
+      // Shared Assets: /workspace/main/assets/{assetId}
+      match /assets/{assetId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(assetId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn()
+          && isMainWorkspace(workspaceId)
+          && isValidId(assetId)
+          && isValidAsset(incoming())
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn()
+          && isMainWorkspace(workspaceId)
+          && isValidId(assetId)
+          && isValidAsset(incoming())
+          && (
+            incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['namaAset', 'kodeAset', 'ruangan', 'kondisi', 'tanggal', 'catatan', 'updatedAt'])
+          );
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(assetId);
+      }
+
+      // Shared Cash Transactions: /workspace/main/cashTransactions/{pembayaranId}
+      match /cashTransactions/{pembayaranId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(pembayaranId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn()
+          && isMainWorkspace(workspaceId)
+          && isValidId(pembayaranId)
+          && isValidCashTransaction(incoming());
+        allow update: if isSignedIn()
+          && isMainWorkspace(workspaceId)
+          && isValidId(pembayaranId)
+          && isValidCashTransaction(incoming())
+          && incoming().pembayaran_id == existing().pembayaran_id;
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(pembayaranId);
+      }
+
+      // Shared Tagihan
+      match /tagihan/{tagihanId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(tagihanId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(tagihanId) && isValidTagihan(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(tagihanId) && isValidTagihan(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pokok', 'denda', 'jatuh_tempo', 'periode']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(tagihanId);
+      }
+
+      // Shared Settlements
+      match /settlements/{settlementId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(settlementId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(settlementId) && isValidSettlement(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(settlementId) && isValidSettlement(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tanggal', 'ref_settlement', 'nominal_pln']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(settlementId);
+      }
+
+      // Shared Mutasi Bank
+      match /mutasiBank/{mutasiId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(mutasiId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(mutasiId) && isValidMutasiBank(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(mutasiId) && isValidMutasiBank(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['kredit', 'keterangan', 'waktu_mutasi', 'ref_transfer']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(mutasiId);
+      }
+
+      // Shared Rekonsiliasi
+      match /rekonsiliasi/{hasilId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(hasilId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(hasilId) && isValidRekonsiliasi(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(hasilId) && isValidRekonsiliasi(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['mutasi_id', 'status_hasil', 'ekspektasi', 'aktual', 'selisih', 'kasus_id', 'tindakan']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(hasilId);
+      }
+
+      // Shared Kasus Selisih
+      match /kasusSelisih/{kasusId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(kasusId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(kasusId) && isValidKasusSelisih(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(kasusId) && isValidKasusSelisih(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['aktual', 'kekurangan', 'penyetuju_id', 'penyetuju_nama', 'penyebab', 'bukti_uri', 'usulan', 'status', 'riwayat']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(kasusId);
+      }
+
+      // Shared Journals
+      match /jurnals/{jurnalId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(jurnalId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(jurnalId) && isValidJurnal(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(jurnalId) && isValidJurnal(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'keterangan', 'detail', 'total_debit', 'total_kredit']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(jurnalId);
+      }
+
+      // Shared Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(logId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(logId) && isValidAuditLog(incoming());
+        allow update: if false;
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(logId);
+      }
+
+      // Shared Staff Users (for internal RBAC User Management module — NOT /users/{uid})
+      match /staffUsers/{userId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(userId);
+        allow list: if isSignedIn() && isMainWorkspace(workspaceId);
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(userId) && isValidStaffUser(incoming());
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(userId) && isValidStaffUser(incoming())
+          && incoming().user_id == existing().user_id;
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && isValidId(userId);
+      }
+
+      // Shared Config (rolePermissions)
+      match /config/{configId} {
+        allow get: if isSignedIn() && isMainWorkspace(workspaceId) && configId == 'rolePermissions';
+        allow list: if false;
+        allow create: if isSignedIn() && isMainWorkspace(workspaceId) && configId == 'rolePermissions'
+          && isValidRolePermissionsConfig(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isMainWorkspace(workspaceId) && configId == 'rolePermissions'
+          && isValidRolePermissionsConfig(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'updatedAt']);
+        allow delete: if isSignedIn() && isMainWorkspace(workspaceId) && configId == 'rolePermissions';
+      }
+    }
+
+    // --- Legacy Per-User Paths (Migration Cleanup Only — No New Writes!) ---
+    match /users/{userId} {
+      allow get, delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list, create, update: if false;
+    }
+
+    match /assets/{assetId} {
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get, delete: if isSignedIn() && isValidId(assetId) && existing().ownerId == request.auth.uid;
+      allow create, update: if false;
+    }
+  }
+}

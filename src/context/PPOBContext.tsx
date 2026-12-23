@@ -1,5 +1,13 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import {
+  deleteDoc,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import {
   UserRole,
   Pelanggan,
   Tagihan,
@@ -29,8 +37,18 @@ import {
   PERMISSION_ITEMS,
   INITIAL_ROLE_PERMISSIONS
 } from '../data/initialData';
+import { useAuth } from './AuthContext';
+import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import {
+  SHARED_COLLECTIONS,
+  resetWorkspaceSimulationData,
+  stripUndefined,
+  subscribeSharedCollection,
+  workspaceDocRef,
+} from '../services/workspaceService';
 
 export type PageId = 
+  | 'aset'
   | 'dashboard'
   | 'pembayaran'
   | 'bukti'
@@ -111,11 +129,23 @@ interface PPOBContextType {
 
 const PPOBContext = createContext<PPOBContextType | undefined>(undefined);
 
-const STORAGE_KEY = 'sia_ppob_pln_state_v1';
+function extractTrailingNumber(id: string): number {
+  const m = id.match(/(\d+)$/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function logFirestoreWriteError(op: OperationType, path: string, err: unknown) {
+  try {
+    handleFirestoreError(err, op, path);
+  } catch (wrapped) {
+    console.error(wrapped);
+  }
+}
 
 export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, authReady, workspaceReady } = useAuth();
   const [currentRole, setCurrentRoleState] = useState<UserRole>('KEUANGAN_DISTRIBUSI');
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const [activePage, setActivePage] = useState<PageId>('aset');
   const [selectedTrxId, setSelectedTrxId] = useState<string>('TRX-003');
   const [selectedKasusId, setSelectedKasusId] = useState<string>('KAS-001');
   const [selectedPelangganId, setSelectedPelangganId] = useState<string>('PEL-003');
@@ -216,63 +246,103 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsAuthenticated(false);
   };
 
-  // Load from local storage if available
+  // Real-time Firestore listeners for shared team workspace/main collections
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.pembayaranList) setPembayaranList(parsed.pembayaranList);
-        if (parsed.tagihanList) setTagihanList(parsed.tagihanList);
-        if (parsed.settlementList) setSettlementList(parsed.settlementList);
-        if (parsed.mutasiBankList) setMutasiBankList(parsed.mutasiBankList);
-        if (parsed.rekonsiliasiList) setRekonsiliasiList(parsed.rekonsiliasiList);
-        if (parsed.kasusSelisihList) setKasusSelisihList(parsed.kasusSelisihList);
-        if (parsed.jurnalList) setJurnalList(parsed.jurnalList);
-        if (parsed.auditLogs) setAuditLogs(parsed.auditLogs);
-        if (parsed.users) {
-          // Guarantee canonical user names requested by user
-          const canonicalMap: Record<UserRole, string> = {
-            PETUGAS_PPOB: 'Ivan',
-            KEUANGAN_DISTRIBUSI: 'Valda',
-            SUPERVISOR: 'Khurin',
-            AKUNTANSI_UPJ: 'Levina',
-            PELANGGAN: 'Friz',
-            ADMIN: 'Admin'
-          };
-          const mappedUsers = (parsed.users as AppUser[]).map(u => ({
-            ...u,
-            nama_lengkap: canonicalMap[u.role] || u.nama_lengkap
-          }));
-          setUsers(mappedUsers);
-        }
-        if (parsed.rolePermissions) setRolePermissions(parsed.rolePermissions);
-      }
-    } catch {
-      // ignore parse errors
+    if (!authReady || !workspaceReady || !user?.uid) {
+      return;
     }
-  }, []);
 
-  // Save changes
-  useEffect(() => {
-    try {
-      const payload = {
-        pembayaranList,
-        tagihanList,
-        settlementList,
-        mutasiBankList,
-        rekonsiliasiList,
-        kasusSelisihList,
-        jurnalList,
-        auditLogs,
-        users,
-        rolePermissions
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore storage errors
-    }
-  }, [pembayaranList, tagihanList, settlementList, mutasiBankList, rekonsiliasiList, kasusSelisihList, jurnalList, auditLogs, users, rolePermissions]);
+    const unsubscribers: Array<() => void> = [];
+
+    unsubscribers.push(
+      subscribeSharedCollection<Tagihan>('tagihan', (items) => {
+        items.sort((a, b) => a.tagihan_id.localeCompare(b.tagihan_id));
+        setTagihanList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<Pembayaran>('cashTransactions', (items) => {
+        items.sort((a, b) => a.pembayaran_id.localeCompare(b.pembayaran_id));
+        setPembayaranList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<Settlement>('settlements', (items) => {
+        items.sort((a, b) => a.settlement_id.localeCompare(b.settlement_id));
+        setSettlementList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<MutasiBank>('mutasiBank', (items) => {
+        items.sort((a, b) => a.mutasi_id.localeCompare(b.mutasi_id));
+        setMutasiBankList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<DetailRekonsiliasi>('rekonsiliasi', (items) => {
+        items.sort((a, b) => a.hasil_id.localeCompare(b.hasil_id));
+        setRekonsiliasiList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<KasusSelisih>('kasusSelisih', (items) => {
+        items.sort((a, b) => a.kasus_id.localeCompare(b.kasus_id));
+        setKasusSelisihList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<Jurnal>('jurnals', (items) => {
+        items.sort((a, b) => a.jurnal_id.localeCompare(b.jurnal_id));
+        setJurnalList(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<AuditLog>('auditLogs', (items) => {
+        items.sort((a, b) => b.waktu.localeCompare(a.waktu) || b.log_id.localeCompare(a.log_id));
+        setAuditLogs(items);
+      })
+    );
+
+    unsubscribers.push(
+      subscribeSharedCollection<AppUser>('staffUsers', (items) => {
+        items.sort((a, b) => a.user_id.localeCompare(b.user_id));
+        setUsers(items);
+      })
+    );
+
+    const permRef = workspaceDocRef('config', 'rolePermissions');
+    unsubscribers.push(
+      onSnapshot(
+        permRef,
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            if (data.permissions && typeof data.permissions === 'object') {
+              setRolePermissions(data.permissions as Record<UserRole, Record<string, boolean>>);
+            }
+          }
+        },
+        (err) => {
+          logFirestoreWriteError(OperationType.GET, `${SHARED_COLLECTIONS.config}/rolePermissions`, err);
+        }
+      )
+    );
+
+    return () => {
+      for (const unsub of unsubscribers) {
+        unsub();
+      }
+    };
+  }, [authReady, workspaceReady, user?.uid]);
+
+  // Business data persistence is handled by Firebase Firestore under workspace/main.
 
 
   // Lookup customer and bill
@@ -307,8 +377,12 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, pembayaranId: '', error: 'Tagihan untuk periode ini sudah LUNAS' };
     }
 
-    // Sequence identifiers
-    const nextIdx = pembayaranList.length + 1;
+    // Sequence identifiers computed from max existing ID to avoid collisions across team users
+    const maxIdx = pembayaranList.reduce(
+      (max, item) => Math.max(max, extractTrailingNumber(item.pembayaran_id)),
+      0
+    );
+    const nextIdx = maxIdx + 1;
     const padIdx = String(nextIdx).padStart(3, '0');
     const newTrxId = `TRX-${padIdx}`;
     const newBankRef = `BNK-20261020-${padIdx}`;
@@ -430,6 +504,23 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     setAuditLogs(prev => [newLog, ...prev]);
 
+    // Persist atomically to shared Firestore workspace/main so all team members see it live
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      batch.update(workspaceDocRef('tagihan', tagihanId), { status: 'LUNAS' });
+      batch.set(workspaceDocRef('cashTransactions', newTrxId), stripUndefined({ ...newPembayaran }));
+      batch.set(workspaceDocRef('settlements', newSetId), stripUndefined({ ...newSettlement }));
+      batch.set(workspaceDocRef('mutasiBank', newMutId), stripUndefined({ ...newMutasi }));
+      batch.set(workspaceDocRef('rekonsiliasi', newRknId), stripUndefined({ ...newRecon }));
+      batch.set(workspaceDocRef('jurnals', newJrnId), stripUndefined({ ...newJurnal }));
+      batch.set(workspaceDocRef('auditLogs', newLog.log_id), stripUndefined({ ...newLog }));
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, SHARED_COLLECTIONS.cashTransactions);
+      }
+    }
+
     setSelectedTrxId(newTrxId);
     return { success: true, pembayaranId: newTrxId };
   };
@@ -484,30 +575,55 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
       waktu: `2026-10-20 ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`
     };
     setAuditLogs(prev => [newLog, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      for (const rec of recomputed) {
+        batch.set(workspaceDocRef('rekonsiliasi', rec.hasil_id), stripUndefined({ ...rec }));
+      }
+      batch.set(workspaceDocRef('auditLogs', newLog.log_id), stripUndefined({ ...newLog }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.WRITE, SHARED_COLLECTIONS.rekonsiliasi, err);
+      });
+    }
   };
 
   // Update proposal by Keuangan
   const updateKasusProposal = (kasusId: string, penyebab: string, usulan: string) => {
-    setKasusSelisihList(prev => prev.map(k => {
-      if (k.kasus_id === kasusId) {
-        return {
-          ...k,
-          penyebab,
-          usulan,
-          status: 'DIAJUKAN',
-          riwayat: [
-            ...k.riwayat,
-            {
-              waktu: `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`,
-              aktor: 'Petugas Keuangan',
-              keterangan: 'Penyebab dan usulan tindak lanjut diperbarui.',
-              status: 'DIAJUKAN'
-            }
-          ]
-        };
-      }
-      return k;
-    }));
+    setKasusSelisihList(prev => {
+      const next = prev.map(k => {
+        if (k.kasus_id === kasusId) {
+          const updatedItem: KasusSelisih = {
+            ...k,
+            penyebab,
+            usulan,
+            status: 'DIAJUKAN',
+            riwayat: [
+              ...k.riwayat,
+              {
+                waktu: `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`,
+                aktor: 'Petugas Keuangan',
+                keterangan: 'Penyebab dan usulan tindak lanjut diperbarui.',
+                status: 'DIAJUKAN'
+              }
+            ]
+          };
+          if (user?.uid) {
+            void updateDoc(workspaceDocRef('kasusSelisih', kasusId), {
+              penyebab: updatedItem.penyebab,
+              usulan: updatedItem.usulan,
+              status: updatedItem.status,
+              riwayat: updatedItem.riwayat,
+            }).catch((err) => {
+              logFirestoreWriteError(OperationType.UPDATE, `${SHARED_COLLECTIONS.kasusSelisih}/${kasusId}`, err);
+            });
+          }
+          return updatedItem;
+        }
+        return k;
+      });
+      return next;
+    });
   };
 
   // Supervisor Approval (W10) - Segregation of duties enforced
@@ -548,22 +664,35 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return k;
     });
 
-    setKasusSelisihList(updated);
+    const newAuditEntry: AuditLog = {
+      log_id: `LOG-APPR-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: 'Supervisor Keuangan (W10)',
+      entitas: 'KASUS_SELISIH',
+      entitas_id: kasusId,
+      aksi: approve ? 'PERSETUJUAN_USULAN_SELESAI' : 'REVISI_USULAN_DIMINTA',
+      correlation_id: `SPV-APPR-${kasusId}`,
+      sebelum: { status: target.status },
+      sesudah: { status: newStatus },
+      waktu: `2026-10-20 ${nowTime}`
+    };
 
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-APPR-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: 'Supervisor Keuangan (W10)',
-        entitas: 'KASUS_SELISIH',
-        entitas_id: kasusId,
-        aksi: approve ? 'PERSETUJUAN_USULAN_SELESAI' : 'REVISI_USULAN_DIMINTA',
-        correlation_id: `SPV-APPR-${kasusId}`,
-        sebelum: { status: target.status },
-        sesudah: { status: newStatus },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    setKasusSelisihList(updated);
+    setAuditLogs(prev => [newAuditEntry, ...prev]);
+
+    const updatedTarget = updated.find(k => k.kasus_id === kasusId);
+    if (user?.uid && updatedTarget) {
+      const batch = writeBatch(db);
+      batch.update(workspaceDocRef('kasusSelisih', kasusId), {
+        status: updatedTarget.status,
+        penyetuju_id: updatedTarget.penyetuju_id,
+        penyetuju_nama: updatedTarget.penyetuju_nama,
+        riwayat: updatedTarget.riwayat,
+      });
+      batch.set(workspaceDocRef('auditLogs', newAuditEntry.log_id), stripUndefined({ ...newAuditEntry }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.WRITE, `${SHARED_COLLECTIONS.kasusSelisih}/${kasusId}`, err);
+      });
+    }
 
     return {
       success: true,
@@ -665,20 +794,90 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setJurnalList(prev => [...prev, newJrn]);
     }
 
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-RESOLVE-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: 'Sistem Integrasi Perbankan & Rekonsiliasi',
-        entitas: 'KASUS_SELISIH',
-        entitas_id: kasusId,
-        aksi: 'PELUNASAN_DANA_DAN_RESOLUSI_KASUS',
-        correlation_id: `RES-${kasusId}`,
-        sebelum: { status: 'DISETUJUI', kekurangan: 50000 },
-        sesudah: { status: 'SELESAI', kekurangan: 0, hasil_rekonsiliasi: 'COCOK' },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const resolveAudit: AuditLog = {
+      log_id: `LOG-RESOLVE-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: 'Sistem Integrasi Perbankan & Rekonsiliasi',
+      entitas: 'KASUS_SELISIH',
+      entitas_id: kasusId,
+      aksi: 'PELUNASAN_DANA_DAN_RESOLUSI_KASUS',
+      correlation_id: `RES-${kasusId}`,
+      sebelum: { status: 'DISETUJUI', kekurangan: 50000 },
+      sesudah: { status: 'SELESAI', kekurangan: 0, hasil_rekonsiliasi: 'COCOK' },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+
+    setAuditLogs(prev => [resolveAudit, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      batch.update(workspaceDocRef('mutasiBank', target.mutasi_id), {
+        kredit: 450000,
+        keterangan: 'Settlement PPOB PLN Batch 3 - Pelunasan transfer susulan +Rp50.000 terverifikasi',
+      });
+      const reconTarget = rekonsiliasiList.find(r => r.settlement_id === target.settlement_id);
+      if (reconTarget) {
+        batch.update(workspaceDocRef('rekonsiliasi', reconTarget.hasil_id), {
+          aktual: 450000,
+          selisih: 0,
+          status_hasil: 'COCOK',
+          tindakan: 'Siap jurnal',
+        });
+      }
+      const nextRiwayat = [
+        ...target.riwayat,
+        {
+          waktu: nowTime,
+          aktor: 'Bank Aggregator & Rekonsiliasi Otomatis',
+          keterangan: 'Pelengkapan transfer Rp50.000 diterima & rekonsiliasi berhasil COCOK (0 selisih). Kasus ditutup.',
+          status: 'SELESAI' as const,
+        },
+      ];
+      batch.update(workspaceDocRef('kasusSelisih', kasusId), {
+        aktual: 450000,
+        kekurangan: 0,
+        status: 'SELESAI',
+        riwayat: nextRiwayat,
+      });
+      if (!existingJrn) {
+        const createdJrn: Jurnal = {
+          jurnal_id: 'JRN-003',
+          hasil_id: target.hasil_id,
+          settlement_id: target.settlement_id,
+          unit_id: 'UPJ Simulasi',
+          pembuat_id: 'USR-AKUNTANSI-01',
+          tanggal: '2026-10-20',
+          status: 'DRAF',
+          total_debit: 450000,
+          total_kredit: 450000,
+          keterangan: `Penerimaan Kas PPOB PLN - ${target.settlement_id} (Paska Resolusi Selisih)`,
+          detail: [
+            {
+              baris_id: 'B-05',
+              jurnal_id: 'JRN-003',
+              kode_akun: '1101',
+              nama_akun: 'Kas / Bank receipt PLN',
+              debit: 450000,
+              kredit: 0,
+              keterangan: 'Penerimaan dana terkonfirmasi paska penutupan kasus KAS-001',
+            },
+            {
+              baris_id: 'B-06',
+              jurnal_id: 'JRN-003',
+              kode_akun: '1201',
+              nama_akun: 'Piutang pelanggan',
+              debit: 0,
+              kredit: 450000,
+              keterangan: 'Pelunasan piutang pelanggan periode Oktober 2026',
+            },
+          ],
+        };
+        batch.set(workspaceDocRef('jurnals', 'JRN-003'), stripUndefined({ ...createdJrn }));
+      }
+      batch.set(workspaceDocRef('auditLogs', resolveAudit.log_id), stripUndefined({ ...resolveAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.WRITE, `${SHARED_COLLECTIONS.kasusSelisih}/${kasusId}`, err);
+      });
+    }
 
     return {
       success: true,
@@ -711,20 +910,29 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }));
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-POST-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (W11)`,
-        entitas: 'JURNAL',
-        entitas_id: jurnalIds.join(', '),
-        aksi: 'POSTING_JURNAL_KE_BUKU_BESAR',
-        correlation_id: `POST-BATCH-${Date.now().toString().slice(-4)}`,
-        sebelum: { status: 'DRAF' },
-        sesudah: { status: 'POSTED', posted_count: jurnalIds.length },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const postAudit: AuditLog = {
+      log_id: `LOG-POST-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (W11)`,
+      entitas: 'JURNAL',
+      entitas_id: jurnalIds.join(', '),
+      aksi: 'POSTING_JURNAL_KE_BUKU_BESAR',
+      correlation_id: `POST-BATCH-${Date.now().toString().slice(-4)}`,
+      sebelum: { status: 'DRAF' },
+      sesudah: { status: 'POSTED', posted_count: jurnalIds.length },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [postAudit, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      for (const jId of jurnalIds) {
+        batch.update(workspaceDocRef('jurnals', jId), { status: 'POSTED' });
+      }
+      batch.set(workspaceDocRef('auditLogs', postAudit.log_id), stripUndefined({ ...postAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.WRITE, SHARED_COLLECTIONS.jurnals, err);
+      });
+    }
 
     return {
       success: true,
@@ -732,9 +940,10 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  // User Management Actions
+  // User Management Actions (stored in workspace/main/staffUsers — NOT /users/{uid})
   const addUser = (newUser: Omit<AppUser, 'user_id' | 'created_at'>) => {
-    const pad = String(users.length + 1).padStart(3, '0');
+    const maxUsr = users.reduce((max, u) => Math.max(max, extractTrailingNumber(u.user_id)), 0);
+    const pad = String(maxUsr + 1).padStart(3, '0');
     const createdUser: AppUser = {
       ...newUser,
       user_id: `USR-${pad}`,
@@ -743,22 +952,28 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     setUsers(prev => [createdUser, ...prev]);
 
-    // Audit log
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PENGGUNA',
-        entitas_id: createdUser.user_id,
-        aksi: 'TAMBAH_PENGGUNA_BARU',
-        correlation_id: `USR-ADD-${createdUser.username.toUpperCase()}`,
-        sebelum: null,
-        sesudah: { username: createdUser.username, role: createdUser.role, unit: createdUser.unit_pln },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PENGGUNA',
+      entitas_id: createdUser.user_id,
+      aksi: 'TAMBAH_PENGGUNA_BARU',
+      correlation_id: `USR-ADD-${createdUser.username.toUpperCase()}`,
+      sebelum: null,
+      sesudah: { username: createdUser.username, role: createdUser.role, unit: createdUser.unit_pln },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      batch.set(workspaceDocRef('staffUsers', createdUser.user_id), stripUndefined({ ...createdUser }));
+      batch.set(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.CREATE, `${SHARED_COLLECTIONS.staffUsers}/${createdUser.user_id}`, err);
+      });
+    }
   };
 
   const updateUser = (userId: string, data: Partial<AppUser>) => {
@@ -766,20 +981,27 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsers(prev => prev.map(u => u.user_id === userId ? { ...u, ...data } : u));
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PENGGUNA',
-        entitas_id: userId,
-        aksi: 'PERBARUI_PROFIL_PENGGUNA',
-        correlation_id: `USR-UPD-${userId}`,
-        sebelum: existing ? { role: existing.role, unit: existing.unit_pln, status: existing.status } : null,
-        sesudah: data,
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PENGGUNA',
+      entitas_id: userId,
+      aksi: 'PERBARUI_PROFIL_PENGGUNA',
+      correlation_id: `USR-UPD-${userId}`,
+      sebelum: existing ? { role: existing.role, unit: existing.unit_pln, status: existing.status } : null,
+      sesudah: stripUndefined(data as Record<string, unknown>),
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid && existing) {
+      const batch = writeBatch(db);
+      batch.update(workspaceDocRef('staffUsers', userId), stripUndefined(data as Record<string, unknown>));
+      batch.set(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.UPDATE, `${SHARED_COLLECTIONS.staffUsers}/${userId}`, err);
+      });
+    }
   };
 
   const deleteUser = (userId: string): { success: boolean; message: string } => {
@@ -792,20 +1014,27 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsers(prev => prev.filter(u => u.user_id !== userId));
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PENGGUNA',
-        entitas_id: userId,
-        aksi: 'HAPUS_PENGGUNA',
-        correlation_id: `USR-DEL-${userId}`,
-        sebelum: { username: target.username, role: target.role },
-        sesudah: null,
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PENGGUNA',
+      entitas_id: userId,
+      aksi: 'HAPUS_PENGGUNA',
+      correlation_id: `USR-DEL-${userId}`,
+      sebelum: { username: target.username, role: target.role },
+      sesudah: null,
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid) {
+      void deleteDoc(workspaceDocRef('staffUsers', userId)).catch((err) => {
+        logFirestoreWriteError(OperationType.DELETE, `${SHARED_COLLECTIONS.staffUsers}/${userId}`, err);
+      });
+      void setDoc(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit })).catch((err) => {
+        logFirestoreWriteError(OperationType.CREATE, `${SHARED_COLLECTIONS.auditLogs}/${newAudit.log_id}`, err);
+      });
+    }
 
     return { success: true, message: `Akun ${target.nama_lengkap} (${target.username}) berhasil dihapus` };
   };
@@ -817,20 +1046,27 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsers(prev => prev.map(u => u.user_id === userId ? { ...u, status: newStatus } : u));
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PENGGUNA',
-        entitas_id: userId,
-        aksi: newStatus === 'AKTIF' ? 'AKTIFKAN_PENGGUNA' : 'NONAKTIFKAN_PENGGUNA',
-        correlation_id: `USR-STS-${userId}`,
-        sebelum: { status: target.status },
-        sesudah: { status: newStatus },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-USR-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PENGGUNA',
+      entitas_id: userId,
+      aksi: newStatus === 'AKTIF' ? 'AKTIFKAN_PENGGUNA' : 'NONAKTIFKAN_PENGGUNA',
+      correlation_id: `USR-STS-${userId}`,
+      sebelum: { status: target.status },
+      sesudah: { status: newStatus },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      batch.update(workspaceDocRef('staffUsers', userId), { status: newStatus });
+      batch.set(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.UPDATE, `${SHARED_COLLECTIONS.staffUsers}/${userId}`, err);
+      });
+    }
   };
 
   const resetUserPassword = (userId: string): { success: boolean; message: string } => {
@@ -838,20 +1074,24 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!target) return { success: false, message: 'Pengguna tidak ditemukan' };
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-PWD-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PENGGUNA',
-        entitas_id: userId,
-        aksi: 'RESET_PASSWORD_PENGGUNA',
-        correlation_id: `PWD-RST-${userId}`,
-        sebelum: null,
-        sesudah: { action: 'Temporary password issued via secure notification' },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-PWD-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PENGGUNA',
+      entitas_id: userId,
+      aksi: 'RESET_PASSWORD_PENGGUNA',
+      correlation_id: `PWD-RST-${userId}`,
+      sebelum: null,
+      sesudah: { action: 'Temporary password issued via secure notification' },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid) {
+      void setDoc(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit })).catch((err) => {
+        logFirestoreWriteError(OperationType.CREATE, `${SHARED_COLLECTIONS.auditLogs}/${newAudit.log_id}`, err);
+      });
+    }
 
     return { 
       success: true, 
@@ -861,44 +1101,65 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Permission Configuration Actions
   const updateRolePermission = (role: UserRole, permissionKey: string, allowed: boolean) => {
-    setRolePermissions(prev => ({
-      ...prev,
+    const nextPermissions: Record<UserRole, Record<string, boolean>> = {
+      ...rolePermissions,
       [role]: {
-        ...prev[role],
+        ...rolePermissions[role],
         [permissionKey]: allowed
       }
-    }));
+    };
+    setRolePermissions(nextPermissions);
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-PERM-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PERMISSION',
-        entitas_id: `${role}:${permissionKey}`,
-        aksi: allowed ? 'BERIKAN_HAK_AKSES' : 'CABUT_HAK_AKSES',
-        correlation_id: `PERM-${role}-${permissionKey}`,
-        sebelum: { role, permissionKey, status: !allowed },
-        sesudah: { role, permissionKey, status: allowed },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-PERM-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PERMISSION',
+      entitas_id: `${role}:${permissionKey}`,
+      aksi: allowed ? 'BERIKAN_HAK_AKSES' : 'CABUT_HAK_AKSES',
+      correlation_id: `PERM-${role}-${permissionKey}`,
+      sebelum: { role, permissionKey, status: !allowed },
+      sesudah: { role, permissionKey, status: allowed },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      batch.set(workspaceDocRef('config', 'rolePermissions'), {
+        permissions: nextPermissions,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.WRITE, `${SHARED_COLLECTIONS.config}/rolePermissions`, err);
+      });
+    }
   };
 
   const updateUserCustomPermission = (userId: string, permissionKey: string, allowed: boolean) => {
+    const target = users.find(u => u.user_id === userId);
+    const nextCustom = {
+      ...(target?.custom_permissions || {}),
+      [permissionKey]: allowed,
+    };
     setUsers(prev => prev.map(u => {
       if (u.user_id === userId) {
         return {
           ...u,
-          custom_permissions: {
-            ...(u.custom_permissions || {}),
-            [permissionKey]: allowed
-          }
+          custom_permissions: nextCustom
         };
       }
       return u;
     }));
+
+    if (user?.uid && target) {
+      void updateDoc(workspaceDocRef('staffUsers', userId), {
+        custom_permissions: nextCustom,
+      }).catch((err) => {
+        logFirestoreWriteError(OperationType.UPDATE, `${SHARED_COLLECTIONS.staffUsers}/${userId}`, err);
+      });
+    }
   };
 
   const resetPermissionsToDefault = () => {
@@ -906,36 +1167,48 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsers(INITIAL_USERS);
 
     const nowTime = `${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
-    setAuditLogs(prev => [
-      {
-        log_id: `LOG-PERM-RST-${Date.now().toString().slice(-4)}`,
-        aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
-        entitas: 'PERMISSION',
-        entitas_id: 'ALL_ROLES',
-        aksi: 'RESET_MATRIKS_PERMISSION_DEFAULT',
-        correlation_id: `PERM-RST-ALL`,
-        sebelum: null,
-        sesudah: { status: 'RESET_TO_PLN_STANDARD' },
-        waktu: `2026-10-20 ${nowTime}`
-      },
-      ...prev
-    ]);
+    const newAudit: AuditLog = {
+      log_id: `LOG-PERM-RST-${Date.now().toString().slice(-4)}`,
+      aktor_sistem: `${currentRole} (Admin/User Mgmt)`,
+      entitas: 'PERMISSION',
+      entitas_id: 'ALL_ROLES',
+      aksi: 'RESET_MATRIKS_PERMISSION_DEFAULT',
+      correlation_id: `PERM-RST-ALL`,
+      sebelum: null,
+      sesudah: { status: 'RESET_TO_PLN_STANDARD' },
+      waktu: `2026-10-20 ${nowTime}`
+    };
+    setAuditLogs(prev => [newAudit, ...prev]);
+
+    if (user?.uid) {
+      const batch = writeBatch(db);
+      batch.set(workspaceDocRef('config', 'rolePermissions'), {
+        permissions: INITIAL_ROLE_PERMISSIONS,
+        updatedAt: serverTimestamp(),
+      });
+      for (const u of INITIAL_USERS) {
+        batch.set(workspaceDocRef('staffUsers', u.user_id), stripUndefined({ ...u }));
+      }
+      batch.set(workspaceDocRef('auditLogs', newAudit.log_id), stripUndefined({ ...newAudit }));
+      void batch.commit().catch((err) => {
+        logFirestoreWriteError(OperationType.WRITE, `${SHARED_COLLECTIONS.config}/rolePermissions`, err);
+      });
+    }
   };
 
   const hasPermission = (permissionKey: string, role?: UserRole, userId?: string): boolean => {
     const checkRole = role || currentRole;
     if (userId) {
-      const user = users.find(u => u.user_id === userId);
-      if (user?.custom_permissions && typeof user.custom_permissions[permissionKey] === 'boolean') {
-        return user.custom_permissions[permissionKey];
+      const targetUser = users.find(u => u.user_id === userId);
+      if (targetUser?.custom_permissions && typeof targetUser.custom_permissions[permissionKey] === 'boolean') {
+        return targetUser.custom_permissions[permissionKey];
       }
     }
     return !!rolePermissions[checkRole]?.[permissionKey];
   };
 
-  // Reset to default
+  // Reset shared Firestore workspace simulation state to default
   const resetDataToDefault = () => {
-    localStorage.removeItem(STORAGE_KEY);
     setPelangganList(INITIAL_PELANGGAN);
     setTagihanList(INITIAL_TAGIHAN);
     setPembayaranList(INITIAL_PEMBAYARAN);
@@ -949,7 +1222,13 @@ export const PPOBProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setRolePermissions(INITIAL_ROLE_PERMISSIONS);
     setSelectedTrxId('TRX-003');
     setSelectedKasusId('KAS-001');
-    setActivePage('dashboard');
+    setActivePage('aset');
+
+    if (user?.uid) {
+      void resetWorkspaceSimulationData().catch((err) => {
+        console.error('Reset workspace error:', err);
+      });
+    }
   };
 
   return (

@@ -12,7 +12,8 @@ import {
   Zap,
   Clock,
   UserCheck,
-  Users
+  Users,
+  Package
 } from 'lucide-react';
 import { usePPOB, PageId } from '../../context/PPOBContext';
 
@@ -31,6 +32,7 @@ export const Sidebar: React.FC = () => {
 
   // Navigation for Staff roles
   const commandNavs: NavItem[] = [
+    { id: 'aset', label: 'Data Aset (Firestore)', icon: Package },
     { id: 'dashboard', label: 'Dashboard Overview', icon: LayoutGrid },
     { id: 'bukti', label: 'Status transaksi', icon: FileText },
   ];
@@ -56,6 +58,7 @@ export const Sidebar: React.FC = () => {
 
   // Navigation for Customer role (PELANGGAN)
   const pelangganCommandNavs: NavItem[] = [
+    { id: 'aset', label: 'Data Aset (Firestore)', icon: Package },
     { id: 'portal_pelanggan', label: 'Portal Pelanggan', icon: LayoutGrid },
     { id: 'bukti', label: 'Struk & Bukti Resmi', icon: FileText },
   ];

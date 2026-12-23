@@ -1,0 +1,248 @@
+{
+  "entities": {
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Dokumen metadata/sentinel untuk memastikan inisialisasi awal data bersama hanya berjalan satu kali.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean", "description": "Menandakan data awal sudah di-seed." },
+        "initializedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "initializedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "initializedBy", "initializedAt", "updatedAt"]
+    },
+    "Asset": {
+      "title": "Asset",
+      "description": "Data inventaris aset bersama untuk seluruh anggota tim yang login.",
+      "type": "object",
+      "properties": {
+        "namaAset": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kodeAset": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^[a-zA-Z0-9_\\-./ ]+$" },
+        "ruangan": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "kondisi": { "type": "string", "enum": ["Baik", "Perlu Perawatan", "Rusak Ringan", "Rusak Berat"] },
+        "tanggal": { "type": "string", "format": "date", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "catatan": { "type": "string", "maxLength": 500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["namaAset", "kodeAset", "ruangan", "kondisi", "tanggal", "ownerId", "createdAt", "updatedAt"]
+    },
+    "CashTransaction": {
+      "title": "CashTransaction",
+      "description": "Transaksi pembayaran / penerimaan kas PPOB PLN bersama.",
+      "type": "object",
+      "properties": {
+        "pembayaran_id": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "point_id": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "petugas_id": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ref_bank": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nominal_pln": { "type": "number" },
+        "admin": { "type": "number" },
+        "status": { "type": "string", "enum": ["BARU", "DIPROSES", "SUKSES", "GAGAL", "TIMEOUT"] },
+        "waktu_bayar": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nomor_pelanggan": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "nama_pelanggan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "periode_tagihan": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "tagihan_id": { "type": "string", "minLength": 1, "maxLength": 100 }
+      },
+      "required": [
+        "pembayaran_id", "point_id", "petugas_id", "idempotency_key",
+        "ref_bank", "nominal_pln", "admin", "status", "waktu_bayar",
+        "nomor_pelanggan", "nama_pelanggan", "periode_tagihan", "tagihan_id"
+      ]
+    },
+    "Tagihan": {
+      "title": "Tagihan",
+      "description": "Tagihan listrik pelanggan PPOB PLN bersama.",
+      "type": "object",
+      "properties": {
+        "tagihan_id": { "type": "string", "maxLength": 100 },
+        "pelanggan_id": { "type": "string", "maxLength": 100 },
+        "periode": { "type": "string", "maxLength": 60 },
+        "pokok": { "type": "number" },
+        "denda": { "type": "number" },
+        "jatuh_tempo": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["BELUM LUNAS", "LUNAS"] }
+      },
+      "required": ["tagihan_id", "pelanggan_id", "periode", "pokok", "denda", "jatuh_tempo", "status"]
+    },
+    "Settlement": {
+      "title": "Settlement",
+      "description": "Data settlement bank PPOB PLN bersama.",
+      "type": "object",
+      "properties": {
+        "settlement_id": { "type": "string", "maxLength": 100 },
+        "bank_id": { "type": "string", "maxLength": 100 },
+        "ref_settlement": { "type": "string", "maxLength": 100 },
+        "tanggal": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["DIJADWALKAN", "DIKIRIM", "DITERIMA"] },
+        "pembayaran_id": { "type": "string", "maxLength": 100 },
+        "nominal_pln": { "type": "number" }
+      },
+      "required": ["settlement_id", "bank_id", "ref_settlement", "tanggal", "status", "pembayaran_id", "nominal_pln"]
+    },
+    "MutasiBank": {
+      "title": "MutasiBank",
+      "description": "Data mutasi bank penerimaan kas bersama.",
+      "type": "object",
+      "properties": {
+        "mutasi_id": { "type": "string", "maxLength": 100 },
+        "bank_id": { "type": "string", "maxLength": 100 },
+        "ref_transfer": { "type": "string", "maxLength": 100 },
+        "waktu_mutasi": { "type": "string", "maxLength": 100 },
+        "kredit": { "type": "number" },
+        "keterangan": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["mutasi_id", "bank_id", "ref_transfer", "waktu_mutasi", "kredit", "keterangan"]
+    },
+    "Rekonsiliasi": {
+      "title": "Rekonsiliasi",
+      "description": "Hasil pencocokan rekonsiliasi settlement dan mutasi bank.",
+      "type": "object",
+      "properties": {
+        "hasil_id": { "type": "string", "maxLength": 100 },
+        "rekonsiliasi_id": { "type": "string", "maxLength": 100 },
+        "settlement_id": { "type": "string", "maxLength": 100 },
+        "mutasi_id": { "type": "string", "maxLength": 100 },
+        "status_hasil": { "type": "string", "enum": ["COCOK", "SELISIH", "TERTUNDA"] },
+        "ekspektasi": { "type": "number" },
+        "aktual": { "type": "number" },
+        "selisih": { "type": "number" },
+        "kasus_id": { "type": "string", "maxLength": 100 },
+        "tindakan": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["hasil_id", "rekonsiliasi_id", "settlement_id", "status_hasil", "ekspektasi", "aktual", "selisih", "tindakan"]
+    },
+    "KasusSelisih": {
+      "title": "KasusSelisih",
+      "description": "Kasus investigasi selisih penerimaan kas PPOB PLN.",
+      "type": "object",
+      "properties": {
+        "kasus_id": { "type": "string", "maxLength": 100 },
+        "hasil_id": { "type": "string", "maxLength": 100 },
+        "settlement_id": { "type": "string", "maxLength": 100 },
+        "mutasi_id": { "type": "string", "maxLength": 100 },
+        "ekspektasi": { "type": "number" },
+        "aktual": { "type": "number" },
+        "kekurangan": { "type": "number" },
+        "pembuat_id": { "type": "string", "maxLength": 100 },
+        "pembuat_nama": { "type": "string", "maxLength": 120 },
+        "penyetuju_id": { "type": "string", "maxLength": 100 },
+        "penyetuju_nama": { "type": "string", "maxLength": 120 },
+        "penyebab": { "type": "string", "maxLength": 500 },
+        "bukti_uri": { "type": "string", "maxLength": 500 },
+        "usulan": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["TERBUKA", "DIAJUKAN", "DISETUJUI", "DIKEMBALIKAN", "SELESAI"] },
+        "riwayat": { "type": "array" }
+      },
+      "required": ["kasus_id", "hasil_id", "settlement_id", "mutasi_id", "ekspektasi", "aktual", "kekurangan", "status", "riwayat"]
+    },
+    "Jurnal": {
+      "title": "Jurnal",
+      "description": "Jurnal akuntansi penerimaan kas PPOB PLN.",
+      "type": "object",
+      "properties": {
+        "jurnal_id": { "type": "string", "maxLength": 100 },
+        "hasil_id": { "type": "string", "maxLength": 100 },
+        "settlement_id": { "type": "string", "maxLength": 100 },
+        "unit_id": { "type": "string", "maxLength": 100 },
+        "pembuat_id": { "type": "string", "maxLength": 100 },
+        "tanggal": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["DRAF", "POSTED"] },
+        "total_debit": { "type": "number" },
+        "total_kredit": { "type": "number" },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "detail": { "type": "array" }
+      },
+      "required": ["jurnal_id", "hasil_id", "settlement_id", "unit_id", "pembuat_id", "tanggal", "status", "total_debit", "total_kredit", "keterangan", "detail"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Jejak audit aktivitas operasional bersama.",
+      "type": "object",
+      "properties": {
+        "log_id": { "type": "string", "maxLength": 120 },
+        "pengguna_id": { "type": "string", "maxLength": 120 },
+        "aktor_sistem": { "type": "string", "maxLength": 200 },
+        "entitas": { "type": "string", "maxLength": 80 },
+        "entitas_id": { "type": "string", "maxLength": 200 },
+        "aksi": { "type": "string", "maxLength": 150 },
+        "correlation_id": { "type": "string", "maxLength": 150 },
+        "waktu": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["log_id", "aktor_sistem", "entitas", "entitas_id", "aksi", "correlation_id", "waktu"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Daftar pengguna internal / role RBAC untuk modul User Management bersama.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 60 },
+        "nama_lengkap": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "telepon": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["PELANGGAN", "PETUGAS_PPOB", "KEUANGAN_DISTRIBUSI", "SUPERVISOR", "AKUNTANSI_UPJ", "ADMIN"] },
+        "unit_pln": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["AKTIF", "NONAKTIF"] },
+        "last_login": { "type": "string", "maxLength": 80 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "custom_permissions": { "type": "object" }
+      },
+      "required": ["user_id", "username", "nama_lengkap", "email", "role", "unit_pln", "status", "created_at"]
+    }
+  },
+  "firestore": {
+    "/workspace/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Dokumen sentinel workspace/main untuk inisialisasi awal satu kali."
+    },
+    "/workspace/{workspaceId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/Asset" },
+      "description": "Data aset bersama untuk seluruh tim yang sudah login."
+    },
+    "/workspace/{workspaceId}/cashTransactions/{pembayaranId}": {
+      "schema": { "$ref": "#/entities/CashTransaction" },
+      "description": "Transaksi penerimaan kas PPOB PLN bersama."
+    },
+    "/workspace/{workspaceId}/tagihan/{tagihanId}": {
+      "schema": { "$ref": "#/entities/Tagihan" },
+      "description": "Status tagihan listrik pelanggan bersama."
+    },
+    "/workspace/{workspaceId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/Settlement" },
+      "description": "Data settlement bank bersama."
+    },
+    "/workspace/{workspaceId}/mutasiBank/{mutasiId}": {
+      "schema": { "$ref": "#/entities/MutasiBank" },
+      "description": "Data mutasi rekening koran bank bersama."
+    },
+    "/workspace/{workspaceId}/rekonsiliasi/{hasilId}": {
+      "schema": { "$ref": "#/entities/Rekonsiliasi" },
+      "description": "Hasil pencocokan rekonsiliasi bersama."
+    },
+    "/workspace/{workspaceId}/kasusSelisih/{kasusId}": {
+      "schema": { "$ref": "#/entities/KasusSelisih" },
+      "description": "Investigasi selisih penerimaan kas bersama."
+    },
+    "/workspace/{workspaceId}/jurnals/{jurnalId}": {
+      "schema": { "$ref": "#/entities/Jurnal" },
+      "description": "Jurnal akuntansi penerimaan kas bersama."
+    },
+    "/workspace/{workspaceId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Log audit aktivitas bersama."
+    },
+    "/workspace/{workspaceId}/staffUsers/{userId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Daftar pengguna dan izin RBAC untuk modul User Management bersama."
+    },
+    "/workspace/{workspaceId}/config/{configId}": {
+      "schema": { "type": "object", "description": "Konfigurasi matriks permission RBAC bersama." },
+      "description": "Konfigurasi workspace bersama (rolePermissions)."
+    }
+  }
+}
